@@ -12,6 +12,8 @@ final class SageOAuthToken extends Model
 
     protected $guarded = [];
 
+    protected $hidden = ['access_token', 'refresh_token'];
+
     protected $casts = [
         'access_token' => 'encrypted',
         'refresh_token' => 'encrypted',

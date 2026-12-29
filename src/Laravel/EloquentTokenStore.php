@@ -19,6 +19,7 @@ final class EloquentTokenStore implements TokenStore
     public function get(): ?OAuthToken
     {
         $record = SageOAuthToken::query()
+            ->useWritePdo()
             ->where('connection_name', $this->connectionName)
             ->first();
 
@@ -37,6 +38,7 @@ final class EloquentTokenStore implements TokenStore
     public function put(OAuthToken $token): void
     {
         $record = SageOAuthToken::query()
+            ->useWritePdo()
             ->where('connection_name', $this->connectionName)
             ->first();
 

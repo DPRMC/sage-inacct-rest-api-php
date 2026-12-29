@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Dprmc\SageIntacctRestApi\Auth;
 
+use Closure;
 use Dprmc\SageIntacctRestApi\Contracts\TokenStore;
 use Dprmc\SageIntacctRestApi\Exception\SageIntacctAuthenticationException;
 use GuzzleHttp\Client;
@@ -21,11 +22,13 @@ final class OAuthTokenProvider
 
     private readonly LoggerInterface $logger;
 
+    /** @param (Closure(Closure): mixed)|null $synchronize Serializes token changes for a shared store. */
     public function __construct(
         private readonly SageOAuthConfig $config,
         ?TokenStore $tokenStore = null,
         ?ClientInterface $httpClient = null,
         ?LoggerInterface $logger = null,
+        private readonly ?Closure $synchronize = null,
     ) {
         $this->tokenStore = $tokenStore ?? new InMemoryTokenStore();
         $this->httpClient = $httpClient ?? new Client();
@@ -40,20 +43,36 @@ final class OAuthTokenProvider
             return $storedToken->accessToken;
         }
 
-        if ($storedToken?->refreshToken !== null && $this->config->grantType !== 'client_credentials') {
-            $token = $this->requestToken([
-                'grant_type' => 'refresh_token',
-                'refresh_token' => $storedToken->refreshToken,
-            ]);
-
-            return $token->accessToken;
+        if ($this->config->grantType === 'client_credentials') {
+            return $this->requestConfiguredToken()->accessToken;
         }
 
-        $tokenRequest = [
-            'grant_type' => $this->config->grantType,
-            'client_id' => $this->config->clientId,
-            'client_secret' => $this->config->clientSecret,
-        ];
+        return $this->synchronized(function () use ($forceRefresh, $storedToken): string {
+            $currentToken = $this->tokenStore->get();
+
+            if ($currentToken !== null && !$currentToken->isExpired()
+                && (!$forceRefresh || $currentToken->accessToken !== $storedToken?->accessToken)) {
+                return $currentToken->accessToken;
+            }
+
+            if ($currentToken?->refreshToken !== null) {
+                return $this->requestToken([
+                    'grant_type' => 'refresh_token',
+                    'refresh_token' => $currentToken->refreshToken,
+                ], $currentToken)->accessToken;
+            }
+
+            if ($this->config->grantType === 'authorization_code') {
+                throw new SageIntacctAuthenticationException('Sage authorization is required. Reconnect the Sage account.');
+            }
+
+            return $this->requestConfiguredToken()->accessToken;
+        });
+    }
+
+    private function requestConfiguredToken(): OAuthToken
+    {
+        $tokenRequest = ['grant_type' => $this->config->grantType];
 
         if ($this->config->username !== null) {
             $tokenRequest['username'] = $this->config->username;
@@ -67,17 +86,13 @@ final class OAuthTokenProvider
             $tokenRequest['redirect_uri'] = $this->config->redirectUri;
         }
 
-        $token = $this->requestToken($tokenRequest);
-
-        return $token->accessToken;
+        return $this->requestToken($tokenRequest);
     }
 
     public function exchangeAuthorizationCode(string $authorizationCode): OAuthToken
     {
         $tokenRequest = [
             'grant_type' => 'authorization_code',
-            'client_id' => $this->config->clientId,
-            'client_secret' => $this->config->clientSecret,
             'code' => $authorizationCode,
         ];
 
@@ -85,7 +100,7 @@ final class OAuthTokenProvider
             $tokenRequest['redirect_uri'] = $this->config->redirectUri;
         }
 
-        return $this->requestToken($tokenRequest);
+        return $this->synchronized(fn (): OAuthToken => $this->requestToken($tokenRequest));
     }
 
     public function authorizationUrl(string $state): string
@@ -112,14 +127,29 @@ final class OAuthTokenProvider
 
     public function forget(): void
     {
-        $this->tokenStore->forget();
+        $this->synchronized(fn () => $this->tokenStore->forget());
+    }
+
+    /**
+     * @template T
+     * @param Closure(): T $operation
+     * @return T
+     */
+    private function synchronized(Closure $operation): mixed
+    {
+        return $this->synchronize === null ? $operation() : ($this->synchronize)($operation);
     }
 
     /**
      * @param array<string, string> $formParameters
      */
-    private function requestToken(array $formParameters): OAuthToken
+    private function requestToken(array $formParameters, ?OAuthToken $previousToken = null): OAuthToken
     {
+        $formParameters += [
+            'client_id' => $this->config->clientId,
+            'client_secret' => $this->config->clientSecret,
+        ];
+
         try {
             $response = $this->httpClient->request('POST', $this->config->tokenEndpoint, [
                 'headers' => [
@@ -128,6 +158,9 @@ final class OAuthTokenProvider
                 ],
                 'form_params' => $formParameters,
                 'http_errors' => false,
+                'allow_redirects' => false,
+                'connect_timeout' => 5,
+                'timeout' => 15,
             ]);
         } catch (GuzzleException $exception) {
             throw new SageIntacctAuthenticationException(
@@ -144,10 +177,26 @@ final class OAuthTokenProvider
                 'status' => $response->getStatusCode(),
             ]);
 
+            if ($previousToken !== null && $this->config->grantType === 'authorization_code'
+                && $response->getStatusCode() === 400 && ($payload['error'] ?? null) === 'invalid_grant') {
+                $this->tokenStore->forget();
+                throw new SageIntacctAuthenticationException(
+                    'The Sage refresh token is no longer valid. Reconnect the Sage account.',
+                    $response->getStatusCode(),
+                );
+            }
+
             throw new SageIntacctAuthenticationException(
                 'Sage rejected the OAuth token request.',
                 $response->getStatusCode(),
             );
+        }
+
+        if ($previousToken !== null) {
+            if (($payload['refresh_token'] ?? '') === '') {
+                $payload['refresh_token'] = $previousToken->refreshToken;
+            }
+            $payload['scope'] ??= $previousToken->scope;
         }
 
         try {
@@ -158,6 +207,12 @@ final class OAuthTokenProvider
                 $response->getStatusCode(),
                 $exception,
             );
+        }
+
+        if ($formParameters['grant_type'] === 'authorization_code'
+            && in_array('offline_access', preg_split('/\s+/', trim($this->config->scope ?? '')), true)
+            && ($token->refreshToken === null || $token->refreshToken === '')) {
+            throw new SageIntacctAuthenticationException('Sage did not return a refresh token for offline access.');
         }
 
         $this->tokenStore->put($token);
