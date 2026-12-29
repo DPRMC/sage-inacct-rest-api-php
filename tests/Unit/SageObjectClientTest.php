@@ -68,7 +68,6 @@ final class SageObjectClientTest extends TestCase
                 'object' => 'accounts-payable/vendor',
                 'fields' => ['id'],
                 'filters' => [],
-                'filterExpression' => 'and',
                 'orderBy' => [],
                 'start' => 3,
                 'size' => 2,

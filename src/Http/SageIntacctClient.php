@@ -123,11 +123,14 @@ final class SageIntacctClient
             'object' => $object,
             'fields' => $fields,
             'filters' => $filters,
-            'filterExpression' => $filterExpression,
             'orderBy' => $orderBy,
             'start' => $start,
             'size' => $size,
         ];
+
+        if (count($filters) > 1 && $filterExpression !== 'and') {
+            $payload['filterExpression'] = $filterExpression;
+        }
 
         if ($filterParameters !== []) {
             $payload['filterParameters'] = $filterParameters;

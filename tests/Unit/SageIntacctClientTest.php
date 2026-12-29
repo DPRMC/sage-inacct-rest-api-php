@@ -36,6 +36,34 @@ final class SageIntacctClientTest extends TestCase
         self::assertSame(1, $response->meta()['totalCount']);
     }
 
+    public function test_it_only_sends_a_non_default_expression_that_combines_multiple_filters(): void
+    {
+        $history = [];
+        $response = new Response(200, ['Content-Type' => 'application/json'], '{"ia::result":[]}');
+        $handler = HandlerStack::create(new MockHandler([$response, $response, $response]));
+        $handler->push(Middleware::history($history));
+        $client = $this->client($handler);
+        $filters = [
+            ['$eq' => ['id' => 'V-1']],
+            ['$eq' => ['id' => 'V-2']],
+        ];
+
+        $client->query('accounts-payable/vendor', ['id'], $filters);
+        $client->query('accounts-payable/vendor', ['id'], [$filters[0]], 'or');
+        $client->query('accounts-payable/vendor', ['id'], $filters, '1 or 2');
+
+        $defaultQuery = json_decode((string)$history[0]['request']->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        $singleFilterQuery = json_decode((string)$history[1]['request']->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        $explicitQuery = json_decode((string)$history[2]['request']->getBody(), true, flags: JSON_THROW_ON_ERROR);
+
+        self::assertSame($filters, $defaultQuery['filters']);
+        self::assertArrayNotHasKey('filterExpression', $defaultQuery);
+        self::assertSame([$filters[0]], $singleFilterQuery['filters']);
+        self::assertArrayNotHasKey('filterExpression', $singleFilterQuery);
+        self::assertSame($filters, $explicitQuery['filters']);
+        self::assertSame('1 or 2', $explicitQuery['filterExpression']);
+    }
+
     public function test_it_throws_with_the_sage_error_payload(): void
     {
         $handler = HandlerStack::create(new MockHandler([
