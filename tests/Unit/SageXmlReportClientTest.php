@@ -71,6 +71,42 @@ final class SageXmlReportClientTest extends TestCase
         self::assertStringContainsString('<readMore><reportId>abc</reportId></readMore>', (string)$this->history[5]['request']->getBody());
     }
 
+    public function test_read_more_keeps_the_job_across_pending_data_pages_and_completion(): void
+    {
+        $pending = $this->client($this->xmlResponse(
+            '<report><data><STATUS>PENDING</STATUS></data></report>',
+            'count="0" totalcount="0" numremaining="0"'
+        ))->readMore('job');
+        self::assertSame('PENDING', $pending->status);
+        self::assertSame('job', $pending->reportId);
+        self::assertTrue($pending->hasMore());
+        self::assertSame([], $pending->rows);
+
+        $page = $this->client($this->xmlResponse(
+            '<report><data><AMOUNT>0.00</AMOUNT><AMOUNT_1/><STATUS>PENDING</STATUS></data>'
+            . '<data><AMOUNT>-1.50</AMOUNT><AMOUNT_1>1.50</AMOUNT_1><STATUS>Paid</STATUS></data>'
+            . '<STATUS>DONE</STATUS></report>', 'count="2" totalcount="3" numremaining="1"'
+        ))->readMore($pending->reportId);
+        self::assertSame('DONE', $page->status);
+        self::assertTrue($page->hasMore());
+        self::assertSame(3, $page->totalCount);
+        self::assertSame(['AMOUNT' => '0.00', 'AMOUNT_1' => '', 'STATUS' => 'PENDING'], $page->rows[0]);
+        self::assertSame('1.50', $page->rows[1]['AMOUNT_1']);
+
+        $last = $this->client($this->xmlResponse(
+            '<report><data><MEMO>A &amp; B</MEMO></data><STATUS>DONE</STATUS></report>',
+            'count="1" totalcount="3" numremaining="0"'
+        ))->readMore($page->reportId);
+        self::assertSame('A & B', $last->rows[0]['MEMO']);
+        self::assertFalse($last->hasMore());
+
+        $empty = $this->client($this->xmlResponse(
+            '<report><data><STATUS>DONE</STATUS></data></report>', 'count="0"'
+        ))->readMore('empty');
+        self::assertSame([], $empty->rows);
+        self::assertFalse($empty->hasMore());
+    }
+
     public function test_invalid_inputs_are_rejected_before_connecting(): void
     {
         $client = $this->client($this->xmlResponse(''));

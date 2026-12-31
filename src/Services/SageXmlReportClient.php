@@ -78,7 +78,7 @@ final class SageXmlReportClient
         $call = $document->createElement('readMore');
         $this->field($call, 'reportId', $reportId);
 
-        return $this->execute($call);
+        return $this->execute($call, $reportId);
     }
 
     private function arguments(DOMElement $parent, array $values, int $depth = 0): void
@@ -111,7 +111,7 @@ final class SageXmlReportClient
         return $element;
     }
 
-    private function execute(DOMElement $call): SageXmlReportResponse
+    private function execute(DOMElement $call, string $reportId = ''): SageXmlReportResponse
     {
         $response = $this->client->get('/services/core/session/id');
         $session = $response instanceof SageApiResponse ? ($response->result()['sessionId'] ?? null) : null;
@@ -129,7 +129,7 @@ final class SageXmlReportClient
             throw new SageIntacctRequestException('Sage returned an invalid XML session or endpoint.', 200);
         }
 
-        return new SageXmlReportResponse($this->request($endpoint, $verified, $call));
+        return new SageXmlReportResponse($this->request($endpoint, $verified, $call), $reportId);
     }
 
     private function request(string $endpoint, string $session, DOMElement $call): DOMElement
